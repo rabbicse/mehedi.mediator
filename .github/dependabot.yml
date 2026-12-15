@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      test-and-tooling:
+        patterns: [ "*" ]
+        exclude-patterns:
+          - Microsoft.Extensions.DependencyInjection.Abstractions
+          - Microsoft.Extensions.Logging.Abstractions
+    ignore:
+      # The library deliberately depends on the lowest supported versions, so it never forces consumers to upgrade.
+      - dependency-name: Microsoft.Extensions.DependencyInjection.Abstractions
+      - dependency-name: Microsoft.Extensions.Logging.Abstractions
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

@@ -1,0 +1,28 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{csproj,props,targets,xml,json,yml,yaml,slnx}]
+indent_size = 2
+
+[*.cs]
+csharp_style_namespace_declarations = file_scoped:warning
+dotnet_style_qualification_for_field = false:suggestion
+csharp_prefer_braces = when_multiline:suggestion
+
+# IRequest / IStreamRequest are intentional empty marker interfaces: dispatch relies on them carrying no members.
+dotnet_diagnostic.CA1040.severity = none
+# RequestHandlerDelegate / StreamHandlerDelegate mirror the established names used across mediator libraries.
+dotnet_diagnostic.CA1711.severity = none
+# "next" is the clearest name for "continue the pipeline"; the rule only matters for VB.NET keyword clashes.
+dotnet_diagnostic.CA1716.severity = none
+# Mehedi.Mediator.Mediator: type and namespace share a name, as in MediatR; consumers depend on IMediator.
+dotnet_diagnostic.CA1724.severity = none
+# Generic Publish<TNotification> keeps the call site free of casts; the type parameter is used for the constraint only.
+dotnet_diagnostic.CA1004.severity = none

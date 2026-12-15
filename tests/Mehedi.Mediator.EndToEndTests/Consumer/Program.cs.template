@@ -1,0 +1,80 @@
+using System.Runtime.CompilerServices;
+using Mehedi.Mediator;
+using Mehedi.Mediator.Behaviors;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+// A brand-new app that knows the library only through its NuGet package.
+var services = new ServiceCollection()
+    .AddLogging(b => b.SetMinimumLevel(LogLevel.Debug))
+    .AddSingleton<List<string>>()
+    .AddMediator(o => o
+        .RegisterServicesFromAssemblyContaining<Greet>()
+        .AddOpenBehavior(typeof(LoggingBehavior<,>))
+        .AddOpenBehavior(typeof(Tag<,>)))
+    .BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+
+using var scope = services.CreateScope();
+var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
+
+Console.WriteLine($"send:{await mediator.Send(new Greet("e2e"))}");
+await mediator.Send(new Remember("void"));
+Console.WriteLine($"boxed:{await mediator.Send((object)new Greet("boxed"))}");
+await mediator.Publish(new Happened("event"));
+
+var streamed = new List<int>();
+await foreach (var i in mediator.CreateStream(new Count(3))) streamed.Add(i);
+Console.WriteLine($"stream:{string.Join(",", streamed)}");
+Console.WriteLine($"log:{string.Join(",", scope.ServiceProvider.GetRequiredService<List<string>>())}");
+
+try
+{
+    await mediator.Send(new Orphan());
+}
+catch (InvalidOperationException)
+{
+    Console.WriteLine("missing:ok");
+}
+
+public sealed record Greet(string Name) : IRequest<string>;
+public sealed class GreetHandler : IRequestHandler<Greet, string>
+{
+    public Task<string> Handle(Greet request, CancellationToken ct) => Task.FromResult($"hello {request.Name}");
+}
+
+public sealed record Remember(string What) : IRequest;
+public sealed class RememberHandler(List<string> log) : IRequestHandler<Remember>
+{
+    public Task Handle(Remember request, CancellationToken ct) { log.Add(request.What); return Task.CompletedTask; }
+}
+
+public sealed record Happened(string What);
+public sealed class FirstHappenedHandler(List<string> log) : INotificationHandler<Happened>
+{
+    public Task Handle(Happened n, CancellationToken ct) { log.Add($"first:{n.What}"); return Task.CompletedTask; }
+}
+public sealed class SecondHappenedHandler(List<string> log) : INotificationHandler<Happened>
+{
+    public Task Handle(Happened n, CancellationToken ct) { log.Add($"second:{n.What}"); return Task.CompletedTask; }
+}
+
+public sealed record Count(int Max) : IStreamRequest<int>;
+public sealed class CountHandler : IStreamRequestHandler<Count, int>
+{
+    public async IAsyncEnumerable<int> Handle(Count request, [EnumeratorCancellation] CancellationToken ct)
+    {
+        for (var i = 1; i <= request.Max; i++) { await Task.Yield(); yield return i; }
+    }
+}
+
+public sealed class Tag<TRequest, TResponse>(List<string> log) : IPipelineBehavior<TRequest, TResponse>
+    where TRequest : IRequest<TResponse>
+{
+    public Task<TResponse> Handle(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken ct)
+    {
+        log.Add($"tag:{typeof(TRequest).Name}");
+        return next();
+    }
+}
+
+public sealed record Orphan : IRequest<int>;

@@ -1,0 +1,81 @@
+name: Publish to NuGet
+
+# Push a tag such as v1.2.0 to release. The version comes from the tag; nothing is committed back to the repo.
+on:
+  push:
+    tags: [ 'v*.*.*' ]
+
+permissions:
+  contents: write   # create the GitHub release
+  id-token: write   # OIDC token for NuGet trusted publishing
+
+jobs:
+  publish:
+    name: Test, pack and publish
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 and 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Version from tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag $GITHUB_REF_NAME is not a semantic version (vMAJOR.MINOR.PATCH[-prerelease])." >&2
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Restore
+        run: dotnet restore Mehedi.Mediator.slnx
+
+      - name: Build
+        run: dotnet build Mehedi.Mediator.slnx --configuration Release --no-restore -p:Version=$VERSION
+
+      - name: Unit, integration, functional and smoke tests
+        run: dotnet test Mehedi.Mediator.slnx --configuration Release --no-build --filter "Category!=E2E"
+
+      - name: Pack
+        run: dotnet pack src/Mehedi.Mediator/Mehedi.Mediator.csproj --configuration Release --no-build -o artifacts -p:Version=$VERSION
+
+      - name: Smoke tests against the packed package
+        run: |
+          dotnet restore tests/Mehedi.Mediator.SmokeTests -p:SmokePackageVersion=$VERSION \
+            -p:RestoreAdditionalProjectSources=$PWD/artifacts
+          dotnet test tests/Mehedi.Mediator.SmokeTests --configuration Release --no-restore -p:SmokePackageVersion=$VERSION
+
+      - name: End-to-end tests against the packed package
+        run: MEDIATOR_E2E_PACKAGE_DIR=$PWD/artifacts dotnet test tests/Mehedi.Mediator.EndToEndTests --configuration Release --no-build
+
+      # Trusted publishing: exchanges the job's OIDC token for a short-lived NuGet API key.
+      - name: NuGet login (OIDC)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: rabbicse
+
+      - name: Push to NuGet
+        run: >
+          dotnet nuget push "artifacts/*.nupkg"
+          --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PRERELEASE=""
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" artifacts/* --title "$GITHUB_REF_NAME" --generate-notes $PRERELEASE

@@ -1,0 +1,84 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      CI_VERSION: 0.0.0-ci.${{ github.run_number }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 and 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Restore
+        run: dotnet restore Mehedi.Mediator.slnx
+
+      - name: Build
+        run: dotnet build Mehedi.Mediator.slnx --configuration Release --no-restore
+
+      - name: Unit, integration, functional and smoke tests
+        run: >
+          dotnet test Mehedi.Mediator.slnx --configuration Release --no-build
+          --filter "Category!=E2E"
+          --collect "XPlat Code Coverage"
+          --logger trx --results-directory TestResults
+
+      - name: Pack
+        run: dotnet pack src/Mehedi.Mediator/Mehedi.Mediator.csproj --configuration Release -o artifacts -p:Version=${{ env.CI_VERSION }}
+
+      # pwsh on both OSes so the feed path is native (bash on Windows would pass an MSYS /d/a/... path).
+      - name: Smoke tests against the packed package
+        shell: pwsh
+        run: |
+          $feed = Join-Path $PWD 'artifacts'
+          dotnet restore tests/Mehedi.Mediator.SmokeTests "-p:SmokePackageVersion=$env:CI_VERSION" "-p:RestoreAdditionalProjectSources=$feed"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet test tests/Mehedi.Mediator.SmokeTests --configuration Release --no-restore "-p:SmokePackageVersion=$env:CI_VERSION"
+
+      - name: End-to-end tests (package in fresh apps, sample as a real process)
+        shell: pwsh
+        run: |
+          $env:MEDIATOR_E2E_PACKAGE_DIR = Join-Path $PWD 'artifacts'
+          dotnet test tests/Mehedi.Mediator.EndToEndTests --configuration Release --no-build --logger trx --results-directory TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.os }}
+          path: TestResults
+
+      - name: Upload package
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-package
+          path: artifacts/*

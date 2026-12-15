@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Mehedi.Mediator/Mehedi.Mediator.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Mehedi.Mediator.UnitTests/Mehedi.Mediator.UnitTests.csproj" />
+    <Project Path="tests/Mehedi.Mediator.IntegrationTests/Mehedi.Mediator.IntegrationTests.csproj" />
+    <Project Path="tests/Mehedi.Mediator.FunctionalTests/Mehedi.Mediator.FunctionalTests.csproj" />
+    <Project Path="tests/Mehedi.Mediator.EndToEndTests/Mehedi.Mediator.EndToEndTests.csproj" />
+    <Project Path="tests/Mehedi.Mediator.SmokeTests/Mehedi.Mediator.SmokeTests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Mehedi.Mediator.Samples.WebApi/Mehedi.Mediator.Samples.WebApi.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Mehedi.Mediator.Benchmarks/Mehedi.Mediator.Benchmarks.csproj" />
+  </Folder>
+</Solution>

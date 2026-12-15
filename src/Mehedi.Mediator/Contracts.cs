@@ -127,6 +127,19 @@ public interface ISender
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">No handler is registered for the request type.</exception>
     IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates the stream for a stream request whose type is only known at run time. Each item is boxed.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Mediator"/> implements this. The default implementation, for other <see cref="ISender"/>s such as
+    /// test fakes written before this method existed, throws <see cref="NotSupportedException"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="request"/> does not implement exactly one <see cref="IStreamRequest{TResponse}"/>.</exception>
+    /// <exception cref="InvalidOperationException">No handler is registered for the request type.</exception>
+    IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support CreateStream(object).");
 }
 
 /// <summary>Publishes notifications to every handler registered for them.</summary>

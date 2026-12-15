@@ -7,8 +7,9 @@
     <TreatWarningsAsErrors Condition="'$(Configuration)' == 'Release'">true</TreatWarningsAsErrors>
 
     <PackageId>Mehedi.Mediator</PackageId>
-    <Description>A small, fast in-process mediator for .NET: requests (commands/queries), notifications with sequential or parallel publishing, streaming requests, and ordered pipeline behaviors, resolved through Microsoft.Extensions.DependencyInjection.</Description>
-    <PackageTags>mediator;cqrs;command;query;notification;pipeline;behavior;mediatr;ddd;clean-architecture</PackageTags>
+    <Description>A fast, free in-process mediator for .NET with a MediatR-style API and no license key: requests (commands/queries), notifications with sequential or parallel publishing, streams, ordered pipeline behaviors, pre/post-processors, exception handlers and OpenTelemetry tracing, on Microsoft.Extensions.DependencyInjection.</Description>
+    <PackageTags>mediator;mediatr;mediatr-alternative;cqrs;command;query;notification;pipeline;behavior;opentelemetry;vertical-slice;ddd;clean-architecture</PackageTags>
+    <PackageIcon>icon.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReleaseNotes>https://github.com/rabbicse/mehedi.mediator/blob/master/CHANGELOG.md</PackageReleaseNotes>
@@ -22,6 +23,7 @@
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="\" />
     <None Include="../../LICENSE" Pack="true" PackagePath="\" />
+    <None Include="../../assets/logo/icon.png" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <ItemGroup>

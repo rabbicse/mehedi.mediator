@@ -165,6 +165,15 @@ internal static class Resolve
             IEnumerable<T> sequence => sequence.ToArray(),
             _ => [],
         };
+
+    // For constructor-injected IEnumerable<T>, which Microsoft DI also passes as a T[].
+    public static T[] ToArray<T>(IEnumerable<T> services)
+        => services switch
+        {
+            null => throw new ArgumentNullException(nameof(services)),
+            T[] array => array,
+            _ => services.ToArray(),
+        };
 }
 
 internal static class MissingHandler

@@ -4,8 +4,16 @@ using Mehedi.Mediator;
 using Mehedi.Mediator.Benchmarks;
 using Microsoft.Extensions.DependencyInjection;
 
-// dotnet run -c Release --project benchmarks/Mehedi.Mediator.Benchmarks -- --filter *
+// dotnet run -c Release --project benchmarks/Mehedi.Mediator.Benchmarks -- --filter *            (all BenchmarkDotNet suites)
+// dotnet run -c Release --project benchmarks/Mehedi.Mediator.Benchmarks -- --filter *MediatR*      (head-to-head with MediatR)
+// dotnet run -c Release --project benchmarks/Mehedi.Mediator.Benchmarks -- load [seconds] [workers] (multi-threaded load test)
+if (args.Length > 0 && args[0] == "load")
+{
+    return await Mehedi.Mediator.Benchmarks.Comparison.LoadComparison.Run(args);
+}
+
 BenchmarkSwitcher.FromAssembly(typeof(DispatchBenchmarks).Assembly).Run(args);
+return 0;
 
 namespace Mehedi.Mediator.Benchmarks
 {

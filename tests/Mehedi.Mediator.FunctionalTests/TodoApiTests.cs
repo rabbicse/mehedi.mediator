@@ -142,5 +142,61 @@ public sealed class TodoApiTests : IDisposable
         Assert.Equal(50, all!.Length);
     }
 
+    [Fact]
+    public async Task A_rejected_command_is_audited_by_an_exception_action_and_still_returns_400()
+    {
+        var response = await _client.PostAsJsonAsync("/todos", new { title = "" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var audit = await _client.GetFromJsonAsync<AuditResponse>("/audit");
+        Assert.Equal(["rejected:Title"], audit!.Entries);
+    }
+
+    [Fact]
+    public async Task Renaming_uses_an_exception_handler_to_turn_a_missing_todo_into_404()
+    {
+        var todo = await CreateAsync("old");
+
+        var renamed = await _client.PutAsJsonAsync($"/todos/{todo.Id}/title", new { title = "new" });
+        var missing = await _client.PutAsJsonAsync($"/todos/{Guid.NewGuid()}/title", new { title = "new" });
+
+        Assert.Equal("new", (await renamed.Content.ReadFromJsonAsync<TodoDto>())!.Title);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_post_processor_audits_successful_completions_only()
+    {
+        var todo = await CreateAsync("complete me");
+
+        await _client.PostAsync($"/todos/{todo.Id}/complete", null);
+        await _client.PostAsync($"/todos/{Guid.NewGuid()}/complete", null);
+
+        var audit = await _client.GetFromJsonAsync<AuditResponse>("/audit");
+        Assert.Equal([$"created:{todo.Id}", $"completed:{todo.Id}"], audit!.Entries);
+    }
+
+    [Fact]
+    public async Task Requests_are_traced_through_the_telemetry_behavior()
+    {
+        var traced = new System.Collections.Concurrent.ConcurrentQueue<System.Diagnostics.Activity>();
+        using var listener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = s => s.Name == Mehedi.Mediator.Behaviors.MediatorTelemetry.ActivitySourceName,
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = traced.Enqueue,
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+
+        var todo = await CreateAsync("trace me");
+        await _client.PostAsJsonAsync("/todos", new { title = "" });
+
+        Assert.Contains(traced, a => a.OperationName == nameof(CreateTodo) && a.Status == System.Diagnostics.ActivityStatusCode.Unset);
+        Assert.Contains(traced, a => a.OperationName == nameof(CreateTodo) && a.Status == System.Diagnostics.ActivityStatusCode.Error
+            && (string?)a.GetTagItem("error.type") == typeof(ValidationFailedException).FullName);
+        Assert.NotEqual(Guid.Empty, todo.Id);
+    }
+
     private sealed record AuditResponse(int Created, string[] Entries);
 }

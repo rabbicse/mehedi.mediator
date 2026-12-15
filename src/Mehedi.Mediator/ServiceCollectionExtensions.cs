@@ -1,4 +1,5 @@
 using System.Reflection;
+using Mehedi.Mediator.Behaviors;
 using Mehedi.Mediator.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -33,12 +34,53 @@ public static class ServiceCollectionExtensions
         var options = new MediatorOptions();
         configure(options);
 
-        services.TryAddSingleton(options.NotificationPublisher);
+        if (options.NotificationPublisherType is { } publisherType)
+        {
+            services.TryAdd(new ServiceDescriptor(typeof(INotificationPublisher), publisherType, options.Lifetime));
+        }
+        else
+        {
+            services.TryAddSingleton(options.NotificationPublisher);
+        }
+
         services.TryAdd(new ServiceDescriptor(typeof(IMediator), typeof(Mediator), options.Lifetime));
         services.TryAdd(new ServiceDescriptor(typeof(ISender), sp => sp.GetRequiredService<IMediator>(), options.Lifetime));
         services.TryAdd(new ServiceDescriptor(typeof(IPublisher), sp => sp.GetRequiredService<IMediator>(), options.Lifetime));
 
-        HandlerRegistration.Register(services, options.Assemblies.SelectMany(LoadableTypes), options.Lifetime);
+        HandlerRegistration.Register(
+            services,
+            options.Assemblies.SelectMany(LoadableTypes),
+            options.Lifetime,
+            options.TypeEvaluator,
+            options.AutoRegisterRequestProcessors);
+
+        foreach (var processor in options.RequestPreProcessors.Concat(options.RequestPostProcessors))
+        {
+            services.TryAddEnumerable(processor);
+        }
+
+        // Built-in behaviors run outermost, in this order, and only exist when something uses them, so a plain Send
+        // pays nothing for them. One the user added explicitly keeps the position they gave it.
+        var actionsFirst = options.ExceptionActionStrategy == RequestExceptionActionStrategy.ApplyForUnhandledExceptions;
+        var exceptionHandlers = HandlerRegistration.HasAny(services, typeof(IRequestExceptionHandler<,,>));
+        var exceptionActions = HandlerRegistration.HasAny(services, typeof(IRequestExceptionAction<,>));
+        (Type Behavior, bool Enabled)[] builtIns =
+        [
+            (actionsFirst ? typeof(RequestExceptionActionProcessorBehavior<,>) : typeof(RequestExceptionProcessorBehavior<,>),
+                actionsFirst ? exceptionActions : exceptionHandlers),
+            (actionsFirst ? typeof(RequestExceptionProcessorBehavior<,>) : typeof(RequestExceptionActionProcessorBehavior<,>),
+                actionsFirst ? exceptionHandlers : exceptionActions),
+            (typeof(RequestPreProcessorBehavior<,>), HandlerRegistration.HasAny(services, typeof(IRequestPreProcessor<>))),
+            (typeof(RequestPostProcessorBehavior<,>), HandlerRegistration.HasAny(services, typeof(IRequestPostProcessor<,>))),
+        ];
+
+        foreach (var (behavior, enabled) in builtIns)
+        {
+            if (enabled && !options.Behaviors.Any(d => d.ImplementationType == behavior))
+            {
+                services.TryAddEnumerable(new ServiceDescriptor(typeof(IPipelineBehavior<,>), behavior, ServiceLifetime.Transient));
+            }
+        }
 
         foreach (var behavior in options.Behaviors)
         {

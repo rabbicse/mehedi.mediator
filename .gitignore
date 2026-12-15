@@ -396,3 +396,6 @@ FodyWeavers.xsd
 
 # JetBrains Rider
 *.sln.iml
+
+# k6 load test output (loadtests/run.ps1); summaries worth keeping go in docs/.
+loadtests/results/

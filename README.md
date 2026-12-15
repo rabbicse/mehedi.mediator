@@ -1,15 +1,37 @@
-[![Build](https://github.com/rabbicse/mehedi.mediator/actions/workflows/build.yml/badge.svg)](https://github.com/rabbicse/mehedi.mediator/actions/workflows/build.yml)
-[![NuGet](https://img.shields.io/nuget/v/Mehedi.Mediator)](https://www.nuget.org/packages/Mehedi.Mediator/)
-[![Downloads](https://img.shields.io/nuget/dt/Mehedi.Mediator)](https://www.nuget.org/packages/Mehedi.Mediator/)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/rabbicse/mehedi.mediator/master/assets/logo/banner.png" alt="Mehedi.Mediator" width="760">
+</p>
+
+<p align="center">
+  <a href="https://github.com/rabbicse/mehedi.mediator/actions/workflows/build.yml"><img src="https://github.com/rabbicse/mehedi.mediator/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://www.nuget.org/packages/Mehedi.Mediator/"><img src="https://img.shields.io/nuget/v/Mehedi.Mediator" alt="NuGet"></a>
+  <a href="https://www.nuget.org/packages/Mehedi.Mediator/"><img src="https://img.shields.io/nuget/dt/Mehedi.Mediator" alt="Downloads"></a>
+</p>
 
 # Mehedi.Mediator
 
-A small, fast in-process mediator for .NET 8 and .NET 10. It sends commands and queries to a single handler,
-publishes notifications to many handlers, streams results with `IAsyncEnumerable<T>`, and runs ordered pipeline behaviors
-around each request. Handlers are resolved through `Microsoft.Extensions.DependencyInjection`.
+A fast in-process mediator for .NET 8 and .NET 10 with a MediatR-style API and no license key. It sends commands and
+queries to a single handler, publishes notifications to many handlers, streams results with `IAsyncEnumerable<T>`, and
+runs ordered pipeline behaviors, pre/post-processors and exception handlers around each request. Handlers are resolved
+through `Microsoft.Extensions.DependencyInjection`.
 
 It has two dependencies, both abstractions packages: `Microsoft.Extensions.DependencyInjection.Abstractions` and
 `Microsoft.Extensions.Logging.Abstractions`.
+
+## Why Mehedi.Mediator
+
+- **Familiar.** The same names as MediatR: `IRequest<T>`, `IRequestHandler<,>`, `INotificationHandler<>`,
+  `IPipelineBehavior<,>`, pre/post-processors, exception handlers and actions, `ISender`, `IPublisher`. Most code moves
+  over by changing `using` directives. See [Migrating from MediatR](docs/migrating-from-mediatr.md).
+- **No license key.** From version 13, MediatR in production needs a paid license key, or acceptance of the reciprocal
+  RPL-1.5 terms, for organizations with over $5M annual revenue or over $10M outside funding, for government agencies,
+  and for universities' institutional software ([their FAQ](https://luckypennysoftware.com/faq)). This package has no
+  license check and logs nothing at run time.
+- **Fast.** Against MediatR 15 on the same container: `Send` is up to 24% faster, `Publish` 2–10× faster, startup
+  over 30× faster, and allocations are lower in every case measured. See [Performance](#performance).
+- **Safe by default.** Every notification handler runs even when one fails, and you get all the failures. Two handlers
+  for one request fail at startup instead of one silently winning.
+- **Observable.** An opt-in OpenTelemetry behavior traces every request and records its duration.
 
 ## Install
 
@@ -63,6 +85,8 @@ When the request type is only known at run time, for example a command read back
 object command = JsonSerializer.Deserialize(payload, Type.GetType(typeName)!)!;
 object? result = await sender.Send(command, ct);
 ```
+
+`CreateStream(object)` does the same for stream requests, and yields each item boxed.
 
 ### Notifications
 
@@ -138,6 +162,85 @@ The library ships one behavior, `Mehedi.Mediator.Behaviors.LoggingBehavior<,>`, 
 request's name and duration at `Debug`, and failures with their exception type. It never logs the request itself, which
 may contain personal data.
 
+### Pre-processors and post-processors
+
+Pre-processors run before the handler and post-processors after it, in the order you add them. Use them when a full
+behavior is more than you need.
+
+```csharp
+public sealed class StampTenant<TRequest>(ITenant tenant) : IRequestPreProcessor<TRequest> where TRequest : ITenantScoped
+{
+    public Task Process(TRequest request, CancellationToken cancellationToken) { request.TenantId = tenant.Id; return Task.CompletedTask; }
+}
+
+services.AddMediator(o =>
+{
+    o.RegisterServicesFromAssemblyContaining<Program>();
+    o.AddOpenRequestPreProcessor(typeof(StampTenant<>));
+    o.AddRequestPostProcessor<AuditCompletion>();   // IRequestPostProcessor<CompleteTodo, bool>
+});
+```
+
+Set `AutoRegisterRequestProcessors = true` to find processors by scanning instead. They don't run for stream requests.
+
+### Exception handlers and actions
+
+An exception handler can recover from a failure by supplying the response to return. An exception action runs a side
+effect such as alerting, and the exception is rethrown afterwards. Both are found by scanning.
+
+```csharp
+public sealed class NotFoundAsNull : IRequestExceptionHandler<GetOrder, OrderDto?, OrderNotFoundException>
+{
+    public Task Handle(GetOrder request, OrderNotFoundException exception, RequestExceptionHandlerState<OrderDto?> state, CancellationToken ct)
+    {
+        state.SetHandled(null);
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class AlertOnFailure<TRequest, TException>(IAlerts alerts) : IRequestExceptionAction<TRequest, TException>
+    where TRequest : notnull where TException : Exception
+{
+    public Task Execute(TRequest request, TException exception, CancellationToken ct) => alerts.Raise(typeof(TRequest).Name, exception);
+}
+```
+
+Handlers for the exception's own type run first, then those for each base type. The first handler that calls `SetHandled`
+wins. By default, actions run only for failures that no handler recovered from; set
+`ExceptionActionStrategy = RequestExceptionActionStrategy.ApplyForAllExceptions` to run them for every failure. Each
+class runs at most once per failure, even an open generic one like `AlertOnFailure<,>`.
+
+The pipeline is built in this order, outermost first: exception actions, exception handlers, pre-processors,
+post-processors, then your behaviors. Each built-in step exists only when something uses it, so a plain `Send` pays
+nothing for them. To put one elsewhere, add it yourself with `AddOpenBehavior(typeof(RequestPreProcessorBehavior<,>))`,
+and it keeps that position.
+
+### One handler for many notifications
+
+An open generic notification handler is registered by scanning, and the container calls it for every notification its
+constraints allow. This is useful for an outbox, auditing or metrics across all domain events:
+
+```csharp
+public sealed class Outbox<TEvent>(OutboxStore store) : INotificationHandler<TEvent> where TEvent : IDomainEvent
+{
+    public Task Handle(TEvent notification, CancellationToken ct) => store.Add(notification, ct);
+}
+```
+
+### OpenTelemetry
+
+`TelemetryBehavior<,>` starts an `Activity` for each request and records the `mediator.request.duration` histogram, in
+seconds, tagged with `mediator.request.type` and, on failure, `error.type`. It never records the request itself. When
+nothing listens, it costs one check.
+
+```csharp
+services.AddMediator(o => o.RegisterServicesFromAssemblyContaining<Program>().AddOpenBehavior(typeof(TelemetryBehavior<,>)));
+
+services.AddOpenTelemetry()
+    .WithTracing(t => t.AddSource(MediatorTelemetry.ActivitySourceName))
+    .WithMetrics(m => m.AddMeter(MediatorTelemetry.MeterName));
+```
+
 ### Registration options
 
 | Option | Default | |
@@ -145,33 +248,43 @@ may contain personal data.
 | `RegisterServicesFromAssembly(...)` and its variants | none | Assemblies scanned for request, stream and notification handlers. |
 | `Lifetime` | `Transient` | Lifetime of the handlers and the mediator. Use `Scoped` when handlers use scoped services such as a `DbContext`. |
 | `NotificationPublisher` | `SequentialNotificationPublisher` | See [Notifications](#notifications). |
-| `AddOpenBehavior(type, lifetime)` / `AddBehavior<T>(lifetime)` | none | Pipeline and stream behaviors, in order. |
+| `NotificationPublisherType` | none | A publisher type resolved from the container, so it can have dependencies. Overrides `NotificationPublisher`. |
+| `AddOpenBehavior(type, lifetime)` / `AddOpenBehaviors` / `AddBehavior<T>` / `AddBehavior(type)` | none | Pipeline and stream behaviors, in order. |
+| `AddRequestPreProcessor<T>` / `AddOpenRequestPreProcessor(type)` and the post-processor equivalents | none | Processors, in order. |
+| `AutoRegisterRequestProcessors` | `false` | Also find processors by scanning. |
+| `ExceptionActionStrategy` | `ApplyForUnhandledExceptions` | Whether exception actions also run for failures a handler recovered from. |
+| `TypeEvaluator` | none | A filter for scanned types: return `false` to skip a type. |
 
 Registration rules:
 
 - If a scanned assembly contains two handlers for the same request, `AddMediator` throws at startup rather than picking one.
 - A request handler you register yourself **before** `AddMediator` overrides the scanned one, which is useful in tests.
 - `AddMediator` is safe to call more than once. Nothing is registered twice.
-- Abstract and open generic handler classes are skipped. Register an open generic handler yourself.
+- Abstract classes are skipped. Open generic notification handlers, exception handlers and exception actions are
+  registered as open generics when their type parameters map one-to-one onto the interface. Open generic request
+  handlers are skipped: register each closed type yourself.
 
 ## Performance
 
-The first time a request or notification type is dispatched, the mediator builds a small strongly typed wrapper for it
-and caches it. After that, each call is a plain interface call: no `MethodInfo.Invoke`, no argument arrays, no boxing.
-The default notification publisher calls the handlers directly, without allocating a delegate per handler.
+Measured with BenchmarkDotNet against MediatR 15.0.0, using identical handlers and the same Microsoft DI container
+(Intel i7-10750H, .NET 10). Lower is better.
 
-Measured against the reflection-based design this library replaced (`benchmarks/`, BenchmarkDotNet ShortRun, .NET 10,
-Intel i7-10750H):
-
-| Scenario | Reflection baseline | Mehedi.Mediator | Allocated (baseline → now) |
+| Operation | MediatR | Mehedi.Mediator | Allocated (MediatR → ours) |
 |---|---:|---:|---:|
-| Send, no behaviors | 324 ns | 62 ns (5.2× faster) | 416 B → 136 B |
-| Send, 2 behaviors | 1,138 ns | 129 ns (8.8× faster) | 944 B → 496 B |
-| Publish, 2 handlers | 332 ns | 60 ns (5.5× faster) | 312 B → 88 B |
+| `Send`, no behaviors | 134 ns | 117 ns | 200 B → 136 B |
+| `Send`, 2 behaviors | 463 ns | 344 ns | 584 B → 496 B |
+| `Publish`, 2 handlers | 892 ns | 92 ns | 1,008 B → 88 B |
+| `Publish`, 2 handlers, parallel | 732 ns | 287 ns | 1,368 B → 432 B |
+| Stream of 10 items | 1,554 ns | 1,304 ns | 584 B → 504 B |
+| New scope + `Send`, 2 behaviors | 1,100 ns | 712 ns | 1,040 B → 912 B |
+| Register + build + first `Send` | 1,887 µs | 36 µs | 206 KB → 19 KB |
 
-```bash
-dotnet run -c Release --project benchmarks/Mehedi.Mediator.Benchmarks -- --filter "*"
-```
+Under load, with 24 threads each running scope + `Send` + `Publish`, Mehedi.Mediator had 1.24× the throughput, 0.57×
+the p99 latency and 0.65× the allocations. `Send(object)` and streams with behaviors are within noise of MediatR. In an
+HTTP API the mediator is a tiny share of each request; the k6 load test there served about 1.2 million requests with
+no failure on either library.
+
+[docs/benchmarks.md](docs/benchmarks.md) has every case, the method and the commands to reproduce the numbers.
 
 ## Things to know
 
@@ -185,13 +298,14 @@ dotnet run -c Release --project benchmarks/Mehedi.Mediator.Benchmarks -- --filte
 
 ## Coming from MediatR
 
-The concepts and names are the same: `IRequest<T>`, `IRequestHandler<,>`, `INotificationHandler<>`,
-`IPipelineBehavior<,>`, `ISender`, `IPublisher`, `Unit`, `CreateStream`. The differences:
+The concepts and names are the same, including pre/post-processors and exception handlers. The differences that need a
+code change:
 
+- Open behaviors need `where TRequest : IRequest<TResponse>`, and `next` takes no arguments, so call it as `next()`.
 - Notifications don't implement `INotification`. Any type can be published.
-- `RequestHandlerDelegate<TResponse>` takes no arguments, so call it as `next()`.
-- There are no request pre-processors or post-processors, and no exception handlers or actions. A behavior covers each of these.
-- The package is GPL-3.0 licensed.
+- There is no `RegisterGenericHandlers`, no custom mediator type and no license key.
+
+[Migrating from MediatR](docs/migrating-from-mediatr.md) has the step-by-step guide and a full feature comparison.
 
 ## Repository layout
 
@@ -202,8 +316,11 @@ tests/Mehedi.Mediator.IntegrationTests real generic host and DI container: scann
 tests/Mehedi.Mediator.FunctionalTests  the sample Web API over HTTP through WebApplicationFactory
 tests/Mehedi.Mediator.EndToEndTests    packs the .nupkg into fresh net8/net10 apps; runs the sample as a real process
 tests/Mehedi.Mediator.SmokeTests       one happy path per feature; runs against the source or a packed .nupkg
-samples/Mehedi.Mediator.Samples.WebApi minimal API: commands, queries, streams, notifications, validation behavior
-benchmarks/Mehedi.Mediator.Benchmarks  BenchmarkDotNet, compared with the earlier reflection design
+tests/Mehedi.Mediator.LoadTests        correctness under sustained concurrency: scopes, disposal, allocations, memory
+samples/Mehedi.Mediator.Samples.WebApi minimal API: commands, queries, streams, notifications, validation, telemetry
+benchmarks/Mehedi.Mediator.Benchmarks  BenchmarkDotNet against MediatR and the earlier design; threaded load comparison
+loadtests/                             k6 HTTP load test: the same Web API on Mehedi.Mediator and on MediatR
+docs/                                  migration guide and benchmark results
 ```
 
 ## Building and testing
@@ -212,9 +329,13 @@ You need the .NET 10 SDK. The .NET 8 runtime is also needed for the net8.0 test 
 
 ```bash
 dotnet build Mehedi.Mediator.slnx
-dotnet test  Mehedi.Mediator.slnx --filter "Category!=E2E"         # unit, integration, functional, smoke
+dotnet test  Mehedi.Mediator.slnx --filter "Category!=E2E"         # unit, integration, functional, smoke, load
 dotnet test  tests/Mehedi.Mediator.EndToEndTests                   # packs the package, runs real processes (needs nuget.org)
 dotnet test  tests/Mehedi.Mediator.UnitTests --filter "FullyQualifiedName~MediatorSendTests"
+
+dotnet run -c Release --project benchmarks/Mehedi.Mediator.Benchmarks -- --filter "*MediatR*"   # vs MediatR
+dotnet run -c Release --project benchmarks/Mehedi.Mediator.Benchmarks -- load 10                # threaded load vs MediatR
+./loadtests/run.ps1                                                                              # k6 HTTP load test (needs k6)
 ```
 
 Smoke-test a packed package rather than the source:

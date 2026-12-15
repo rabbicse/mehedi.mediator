@@ -50,6 +50,20 @@ public sealed class TodoStore
         return false;
     }
 
+    public TodoDto? Rename(Guid id, string title)
+    {
+        while (_todos.TryGetValue(id, out var todo))
+        {
+            var renamed = todo with { Title = title };
+            if (_todos.TryUpdate(id, renamed, todo))
+            {
+                return renamed;
+            }
+        }
+
+        return null;
+    }
+
     public void Remove(Guid id)
     {
         _todos.TryRemove(id, out _);

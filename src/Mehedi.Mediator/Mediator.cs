@@ -66,6 +66,13 @@ public sealed class Mediator : IMediator
     }
 
     /// <inheritdoc/>
+    public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return StreamHandlers.GetOrAdd(request.GetType(), CreateStreamWrapper).Handle(request, _services, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public Task Publish<TNotification>(TNotification notification, CancellationToken cancellationToken = default)
         where TNotification : notnull
     {

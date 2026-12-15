@@ -14,9 +14,13 @@ builder.Services.AddMediator(options =>
 {
     options.RegisterServicesFromAssemblyContaining<Program>();
     options.Lifetime = ServiceLifetime.Scoped;
-    // Order matters: logging is outermost, so it also times (and logs) requests that fail validation.
+    // Order matters: telemetry and logging are outermost, so they also see requests that fail validation.
+    // Export the traces and metrics with OpenTelemetry: AddSource/AddMeter(MediatorTelemetry.ActivitySourceName).
+    options.AddOpenBehavior(typeof(TelemetryBehavior<,>));
     options.AddOpenBehavior(typeof(LoggingBehavior<,>));
     options.AddOpenBehavior(typeof(ValidationBehavior<,>));
+    // Exception handlers and actions are found by scanning; processors are added explicitly, in order.
+    options.AddRequestPostProcessor<AuditCompletion>();
 });
 
 var app = builder.Build();
@@ -47,6 +51,9 @@ todos.MapGet("/", (bool? done, ISender sender, CancellationToken ct) => sender.C
 
 todos.MapPost("/{id:guid}/complete", async (Guid id, ISender sender, CancellationToken ct) =>
     await sender.Send(new CompleteTodo(id), ct) ? Results.NoContent() : Results.NotFound());
+
+todos.MapPut("/{id:guid}/title", async (Guid id, RenameBody body, ISender sender, CancellationToken ct) =>
+    await sender.Send(new RenameTodo(id, body.Title), ct) is { } todo ? Results.Ok(todo) : Results.NotFound());
 
 todos.MapDelete("/{id:guid}", async (Guid id, ISender sender, CancellationToken ct) =>
 {

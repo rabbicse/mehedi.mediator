@@ -8,9 +8,13 @@
     <Project Path="tests/Mehedi.Mediator.FunctionalTests/Mehedi.Mediator.FunctionalTests.csproj" />
     <Project Path="tests/Mehedi.Mediator.EndToEndTests/Mehedi.Mediator.EndToEndTests.csproj" />
     <Project Path="tests/Mehedi.Mediator.SmokeTests/Mehedi.Mediator.SmokeTests.csproj" />
+    <Project Path="tests/Mehedi.Mediator.LoadTests/Mehedi.Mediator.LoadTests.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Mehedi.Mediator.Samples.WebApi/Mehedi.Mediator.Samples.WebApi.csproj" />
+  </Folder>
+  <Folder Name="/loadtests/">
+    <Project Path="loadtests/Mehedi.Mediator.LoadTestApi/Mehedi.Mediator.LoadTestApi.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/Mehedi.Mediator.Benchmarks/Mehedi.Mediator.Benchmarks.csproj" />

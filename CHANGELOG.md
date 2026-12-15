@@ -3,6 +3,42 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Features for teams moving from MediatR, which became commercial from version 13. Everything is additive: code built
+against 1.0 keeps compiling and running unchanged.
+
+### Added
+
+- Request pre-processors and post-processors: `IRequestPreProcessor<TRequest>`, `IRequestPostProcessor<TRequest, TResponse>`,
+  `AddRequestPreProcessor<T>()`, `AddOpenRequestPreProcessor(Type)`, the post-processor equivalents, and
+  `MediatorOptions.AutoRegisterRequestProcessors` to find them by scanning.
+- Exception handlers that can recover with a response (`IRequestExceptionHandler<TRequest, TResponse, TException>`,
+  `RequestExceptionHandlerState<TResponse>`) and exception actions for side effects (`IRequestExceptionAction<TRequest, TException>`),
+  found by scanning. `MediatorOptions.ExceptionActionStrategy` decides whether actions also see recovered failures. They are
+  called through cached typed invokers, without reflection.
+- `TelemetryBehavior<,>`: opt-in OpenTelemetry tracing (an `Activity` per request) and a `mediator.request.duration`
+  histogram, with the names in `MediatorTelemetry`. It costs one check when nothing listens.
+- `ISender.CreateStream(object)` for stream requests whose type is only known at run time. It is a default interface
+  method, so other `ISender` implementations still compile.
+- `MediatorOptions.TypeEvaluator` to filter scanned types, `MediatorOptions.NotificationPublisherType` to resolve the
+  publisher from the container, `AddOpenBehaviors(IEnumerable<Type>)` and the non-generic `AddBehavior(Type)`.
+- The built-in behaviors (exception action, exception handler, pre-processor, post-processor) are registered only when
+  something uses them, outermost and in that order. A plain `Send` costs the same as in 1.0.
+
+### Changed
+
+- Scanning now registers open generic notification handlers, exception handlers and exception actions whose type
+  parameters map one-to-one onto the interface, such as `class Outbox<T> : INotificationHandler<T> where T : IDomainEvent`.
+  The container closes them for each notification type that satisfies the constraints, which gives polymorphic
+  notification handling. Open generic request handlers are still skipped.
+
+### Development
+
+- A benchmark against MediatR 15.0.0 (`--filter *MediatR*`) and a multi-threaded load comparison (`-- load`).
+- A k6 HTTP load test (`loadtests/`): the same Web API on both libraries, compared side by side.
+- Load tests (`tests/Mehedi.Mediator.LoadTests`, category `Load`) that check correctness under concurrency.
+
 ## [1.0.0] - 2026-12-15
 
 First public release. It grew out of an in-house mediator (Asai.LiteMediator) and was rewritten for speed and published as a package.

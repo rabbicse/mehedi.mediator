@@ -68,13 +68,56 @@ public sealed class RegistrationTests
     }
 
     [Fact]
-    public void Scanning_skips_abstract_and_open_generic_types()
+    public void Scanning_skips_abstract_types_and_open_generic_request_handlers()
     {
         var services = new ServiceCollection();
 
-        HandlerRegistration.Register(services, [typeof(AbstractPingHandler), typeof(GenericNotificationHandler<>)], ServiceLifetime.Transient);
+        HandlerRegistration.Register(services, [typeof(AbstractPingHandler), typeof(GenericRequestHandler<>)], ServiceLifetime.Transient);
 
         Assert.Empty(services);
+    }
+
+    [Fact]
+    public void Scanning_registers_open_generic_multi_handlers_that_map_one_to_one_as_open_generics()
+    {
+        var services = new ServiceCollection();
+
+        HandlerRegistration.Register(
+            services,
+            [typeof(GenericNotificationHandler<>), typeof(GenericExceptionAction<,>), typeof(GenericPreProcessor<>)],
+            ServiceLifetime.Transient);
+
+        Assert.Equal(typeof(GenericNotificationHandler<>), Assert.Single(Find(services, typeof(INotificationHandler<>))).ImplementationType);
+        Assert.Equal(typeof(GenericExceptionAction<,>), Assert.Single(Find(services, typeof(IRequestExceptionAction<,>))).ImplementationType);
+        Assert.Empty(Find(services, typeof(IRequestPreProcessor<>)));
+    }
+
+    [Fact]
+    public void Scanning_registers_exception_handlers_and_actions_and_processors_only_when_asked()
+    {
+        Type[] types = [typeof(PingExceptionHandler), typeof(PingExceptionAction), typeof(PingPreProcessor), typeof(PingPostProcessor)];
+        var withoutProcessors = new ServiceCollection();
+        var withProcessors = new ServiceCollection();
+
+        HandlerRegistration.Register(withoutProcessors, types, ServiceLifetime.Transient);
+        HandlerRegistration.Register(withProcessors, types, ServiceLifetime.Transient, includeProcessors: true);
+
+        Assert.Single(Find(withoutProcessors, typeof(IRequestExceptionHandler<Ping, string, FormatException>)));
+        Assert.Single(Find(withoutProcessors, typeof(IRequestExceptionAction<Ping, Exception>)));
+        Assert.Empty(Find(withoutProcessors, typeof(IRequestPreProcessor<Ping>)));
+        Assert.Single(Find(withProcessors, typeof(IRequestPreProcessor<Ping>)));
+        Assert.Single(Find(withProcessors, typeof(IRequestPostProcessor<Ping, string>)));
+    }
+
+    [Fact]
+    public void TypeEvaluator_filters_scanned_types()
+    {
+        var services = new ServiceCollection();
+
+        HandlerRegistration.Register(
+            services, [typeof(EmailOnOrderPlaced), typeof(AuditOnOrderPlaced)], ServiceLifetime.Transient, t => t != typeof(AuditOnOrderPlaced));
+
+        Assert.Equal(typeof(EmailOnOrderPlaced), Assert.Single(Find(services, typeof(INotificationHandler<OrderPlaced>))).ImplementationType);
     }
 
     [Fact]
@@ -158,6 +201,90 @@ public sealed class RegistrationTests
         Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddMediator((Action<MediatorOptions>)null!));
     }
 
+    [Fact]
+    public void Built_in_behaviors_are_registered_only_when_something_uses_them()
+    {
+        var plain = new ServiceCollection().AddMediator(o => o.AddOpenBehavior(typeof(LoggingBehavior<,>)));
+
+        Assert.Equal(typeof(LoggingBehavior<,>), Assert.Single(Find(plain, typeof(IPipelineBehavior<,>))).ImplementationType);
+    }
+
+    [Fact]
+    public void Built_in_behaviors_run_outermost_in_MediatR_order_before_user_behaviors()
+    {
+        var services = new ServiceCollection();
+        services.AddTransient<IRequestExceptionHandler<Ping, string, FormatException>, PingExceptionHandler>();
+        services.AddTransient<IRequestExceptionAction<Ping, Exception>, PingExceptionAction>();
+        services.AddMediator(o => o
+            .AddRequestPreProcessor<PingPreProcessor>()
+            .AddRequestPostProcessor<PingPostProcessor>()
+            .AddOpenBehavior(typeof(LoggingBehavior<,>)));
+
+        Assert.Equal(
+            [typeof(RequestExceptionActionProcessorBehavior<,>), typeof(RequestExceptionProcessorBehavior<,>),
+             typeof(RequestPreProcessorBehavior<,>), typeof(RequestPostProcessorBehavior<,>), typeof(LoggingBehavior<,>)],
+            Find(services, typeof(IPipelineBehavior<,>)).Select(d => d.ImplementationType));
+    }
+
+    [Fact]
+    public void ApplyForAllExceptions_puts_the_exception_handler_behavior_outside_the_action_behavior()
+    {
+        var services = new ServiceCollection();
+        services.AddTransient<IRequestExceptionHandler<Ping, string, FormatException>, PingExceptionHandler>();
+        services.AddTransient<IRequestExceptionAction<Ping, Exception>, PingExceptionAction>();
+        services.AddMediator(o => o.ExceptionActionStrategy = RequestExceptionActionStrategy.ApplyForAllExceptions);
+
+        Assert.Equal(
+            [typeof(RequestExceptionProcessorBehavior<,>), typeof(RequestExceptionActionProcessorBehavior<,>)],
+            Find(services, typeof(IPipelineBehavior<,>)).Select(d => d.ImplementationType));
+    }
+
+    [Fact]
+    public void A_built_in_behavior_added_explicitly_keeps_its_position()
+    {
+        var services = new ServiceCollection().AddMediator(o => o
+            .AddOpenBehavior(typeof(LoggingBehavior<,>))
+            .AddOpenBehavior(typeof(RequestPreProcessorBehavior<,>))
+            .AddRequestPreProcessor<PingPreProcessor>());
+
+        Assert.Equal(
+            [typeof(LoggingBehavior<,>), typeof(RequestPreProcessorBehavior<,>)],
+            Find(services, typeof(IPipelineBehavior<,>)).Select(d => d.ImplementationType));
+    }
+
+    [Fact]
+    public void NotificationPublisherType_is_registered_with_the_mediator_lifetime()
+    {
+        var services = new ServiceCollection().AddMediator(o =>
+        {
+            o.Lifetime = ServiceLifetime.Scoped;
+            o.NotificationPublisherType = typeof(ParallelNotificationPublisher);
+        });
+
+        var descriptor = Assert.Single(Find(services, typeof(INotificationPublisher)));
+        Assert.Equal((typeof(ParallelNotificationPublisher), ServiceLifetime.Scoped), (descriptor.ImplementationType, descriptor.Lifetime));
+        Assert.Throws<ArgumentException>(() => new MediatorOptions().NotificationPublisherType = typeof(string));
+    }
+
+    [Fact]
+    public void Processor_and_behavior_options_validate_their_types()
+    {
+        var options = new MediatorOptions()
+            .AddOpenRequestPreProcessor(typeof(GenericPreProcessor<>))
+            .AddRequestPostProcessor<PingPostProcessor>(ServiceLifetime.Scoped)
+            .AddOpenBehaviors([typeof(LoggingBehavior<,>), typeof(TelemetryBehavior<,>)])
+            .AddBehavior(typeof(ShortCircuitBehavior));
+
+        Assert.Equal((typeof(IRequestPreProcessor<>), typeof(GenericPreProcessor<>)),
+            (options.RequestPreProcessors[0].ServiceType, options.RequestPreProcessors[0].ImplementationType));
+        Assert.Equal(typeof(IRequestPostProcessor<Ping, string>), Assert.Single(options.RequestPostProcessors).ServiceType);
+        Assert.Equal(3, options.Behaviors.Count);
+        Assert.Throws<ArgumentException>(() => options.AddRequestPreProcessor<PingPostProcessor>());
+        Assert.Throws<ArgumentException>(() => options.AddOpenRequestPreProcessor(typeof(PingPreProcessor)));
+        Assert.Throws<ArgumentException>(() => options.AddOpenRequestPostProcessor(typeof(SwappedPostProcessor<,>)));
+        Assert.Throws<ArgumentException>(() => options.AddBehavior(typeof(LoggingBehavior<,>)));
+    }
+
     internal sealed class OtherPingHandler : IRequestHandler<Ping, string>
     {
         public Task<string> Handle(Ping request, CancellationToken cancellationToken) => Task.FromResult("other");
@@ -171,6 +298,53 @@ public sealed class RegistrationTests
     internal sealed class GenericNotificationHandler<T> : INotificationHandler<T>
     {
         public Task Handle(T notification, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed record Wrapped<T>(T Value) : IRequest<T>;
+
+    internal sealed class GenericRequestHandler<T> : IRequestHandler<Wrapped<T>, T>
+    {
+        public Task<T> Handle(Wrapped<T> request, CancellationToken cancellationToken) => Task.FromResult(request.Value);
+    }
+
+    internal sealed class GenericExceptionAction<TRequest, TException> : IRequestExceptionAction<TRequest, TException>
+        where TRequest : notnull
+        where TException : Exception
+    {
+        public Task Execute(TRequest request, TException exception, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    internal sealed class GenericPreProcessor<TRequest> : IRequestPreProcessor<TRequest>
+        where TRequest : notnull
+    {
+        public Task Process(TRequest request, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    internal sealed class SwappedPostProcessor<TResponse, TRequest> : IRequestPostProcessor<TRequest, TResponse>
+        where TRequest : notnull
+    {
+        public Task Process(TRequest request, TResponse response, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    internal sealed class PingExceptionHandler : IRequestExceptionHandler<Ping, string, FormatException>
+    {
+        public Task Handle(Ping request, FormatException exception, RequestExceptionHandlerState<string> state, CancellationToken cancellationToken)
+            => Task.CompletedTask;
+    }
+
+    internal sealed class PingExceptionAction : IRequestExceptionAction<Ping, Exception>
+    {
+        public Task Execute(Ping request, Exception exception, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    internal sealed class PingPreProcessor : IRequestPreProcessor<Ping>
+    {
+        public Task Process(Ping request, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    internal sealed class PingPostProcessor : IRequestPostProcessor<Ping, string>
+    {
+        public Task Process(Ping request, string response, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     internal sealed class EmailOnOrderPlaced : INotificationHandler<OrderPlaced>
